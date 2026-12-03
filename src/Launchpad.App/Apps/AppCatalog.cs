@@ -119,27 +119,77 @@ public sealed class AppCatalog
     private const string ControlPanel = "shell:::{26EE0668-A00A-44D7-9371-BEB064C98683}";
     private const string ControlPanelTasks = "shell:::{ED7BA470-8E54-465E-825C-99712043E01C}";   // "All Tasks": what Windows search lists from Control Panel
 
+    private static readonly string FluentIconsFont = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Fonts), "SegoeIcons.ttf");
+    private static readonly string SettingsIconsFont = Environment.ExpandEnvironmentVariables(
+        @"%WINDIR%\SystemResources\Windows.UI.SettingsAppThreshold\SystemSettings\Assets\Fonts\SettingsIcons.ttf");
+
     private List<AppItem> LoadSettings()
     {
         var settingsIcon = LoadIcon("settings-app") ?? BuildIcon("settings-app", SettingsAppId);
         var panelIcon = LoadIcon("control-panel") ?? BuildIcon("control-panel", ControlPanel, custom: true);
 
+        // Each page gets its own glyph, the one Windows search shows for it; the Settings icon only if the font lacks it.
         var items = SettingsPages.All
-            .Select(p => new AppItem(IdFor(p.Uri), p.Name, p.Uri, settingKeywords: p.Keywords) { Icon = settingsIcon })
+            .Select(p => new AppItem(IdFor(p.Uri), p.Name, p.Uri, settingKeywords: p.Keywords) { Icon = GlyphIcon(p.Glyph, p.InSettingsFont) ?? settingsIcon })
             .ToList();
         try
         {
             dynamic shell = Activator.CreateInstance(Type.GetTypeFromProgID("Shell.Application")!)!;
+
+            // A task carries the name of the Control Panel applet it belongs to ("Mouse", "Power Options"...): it gets that applet's icon.
+            var applets = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            foreach (dynamic applet in shell.NameSpace(ControlPanel + @"\0").Items())
+                if (applet.Name is string n && applet.Path is string ap) applets.TryAdd(n, ap);
+            var appletIcons = new Dictionary<string, ImageSource?>(StringComparer.OrdinalIgnoreCase);
+
             foreach (dynamic task in shell.NameSpace(ControlPanelTasks).Items())
             {
                 string name = task.Name ?? "", path = task.Path ?? "";
                 if (name.Length == 0 || path.Length == 0) continue;
                 string applet = task.ExtendedProperty("System.ApplicationName") as string ?? "";   // "Power Options", "Ease of Access Center"...
-                items.Add(new AppItem(IdFor(path), name, path, settingKeywords: "control panel " + applet) { Icon = panelIcon });
+                if (!appletIcons.TryGetValue(applet, out var icon))
+                {
+                    icon = applets.TryGetValue(applet, out string? appletPath)
+                        ? LoadIcon(IdFor(appletPath)) ?? BuildIcon(IdFor(appletPath), appletPath, custom: true)
+                        : null;
+                    appletIcons[applet] = icon;
+                }
+                items.Add(new AppItem(IdFor(path), name, path, settingKeywords: "control panel " + applet) { Icon = icon ?? panelIcon });
             }
         }
         catch (Exception) { /* no Control Panel tasks: the Settings pages still work */ }
         return items;
+    }
+
+    /// <summary>A Settings page icon: its white Fluent glyph on a dark tile, like the Settings app's own icon.</summary>
+    private ImageSource? GlyphIcon(int glyph, bool settingsFont)
+    {
+        string id = $"glyph-{(settingsFont ? "s" : "f")}{glyph:x4}";
+        if (LoadIcon(id) is { } cached) return cached;
+        try
+        {
+            var face = new GlyphTypeface(new Uri(settingsFont ? SettingsIconsFont : FluentIconsFont));
+            if (!face.CharacterToGlyphMap.TryGetValue(glyph, out ushort index)) return null;
+
+            const int size = 256;
+            var outline = face.GetGlyphOutline(index, size * 0.8, size * 0.8);
+            var bounds = outline.Bounds;
+            if (bounds.IsEmpty) return null;
+            var visual = new DrawingVisual();
+            using (var dc = visual.RenderOpen())
+            {
+                dc.PushTransform(new TranslateTransform((size - bounds.Width) / 2 - bounds.X, (size - bounds.Height) / 2 - bounds.Y));
+                dc.DrawGeometry(Brushes.White, null, outline);
+            }
+            var rtb = new RenderTargetBitmap(size, size, 96, 96, PixelFormats.Pbgra32);
+            rtb.Render(visual);
+            var bgra = new byte[size * size * 4];
+            rtb.CopyPixels(bgra, size * 4, 0);
+            for (int i = 0; i < bgra.Length; i += 4)       // premultiplied white -> straight white with the same coverage
+                if (bgra[i + 3] > 0) bgra[i] = bgra[i + 1] = bgra[i + 2] = 255;
+            return ComposeAndCache(id, bgra, size, size, TileStyle.Dark);
+        }
+        catch (Exception) { return null; }
     }
 
     /// <summary>Control Panel tasks have no path the shell can execute; they only run through their folder item.</summary>
@@ -218,7 +268,12 @@ public sealed class AppCatalog
     private ImageSource? BuildIcon(string id, string target, bool custom = false)
     {
         if (!ShellIcons.TryGetBitmap(custom ? target : @"shell:AppsFolder\" + target, 256, out var bgra, out int w, out int h)) return null;
-        byte[] px = IconComposer.Compose(bgra, w, h);
+        return ComposeAndCache(id, bgra, w, h);
+    }
+
+    private ImageSource ComposeAndCache(string id, byte[] bgra, int w, int h, TileStyle? style = null)
+    {
+        byte[] px = IconComposer.Compose(bgra, w, h, forcedStyle: style);
         var bmp = BitmapSource.Create(IconComposer.DefaultCanvas, IconComposer.DefaultCanvas, 96, 96, PixelFormats.Pbgra32, null,
             px, IconComposer.DefaultCanvas * 4);
         bmp.Freeze();
