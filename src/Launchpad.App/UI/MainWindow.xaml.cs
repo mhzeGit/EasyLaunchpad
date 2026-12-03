@@ -35,6 +35,7 @@ public partial class MainWindow : Window
     private IntPtr _hwnd;
     private List<AppItem> _allApps = new();
     private List<AppItem> _visibleApps = new();
+    private List<AppItem> _settingItems = new();   // Settings pages and Control Panel tasks: search results only
     private readonly List<Button> _applicationPickerButtons = new();
     private int _applicationPickerSelection = -1;
 
@@ -273,6 +274,12 @@ public partial class MainWindow : Window
     }
 
     // ================================================================== apps & pager
+
+    public void SetSettingItems(List<AppItem> items)
+    {
+        _settingItems = items;
+        if (SearchBox.Text.Trim().Length > 0) ApplySearchFilter();
+    }
 
     public void SetApps(List<AppItem> apps)
     {

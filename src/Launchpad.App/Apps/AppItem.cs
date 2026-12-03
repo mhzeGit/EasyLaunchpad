@@ -4,12 +4,19 @@ namespace Launchpad.App.Apps;
 
 public sealed class AppItem
 {
-    public AppItem(string id, string name, string target, bool isUtility = false, bool isCustom = false, bool isShellApplication = false)
+    public AppItem(string id, string name, string target, bool isUtility = false, bool isCustom = false, bool isShellApplication = false, string? settingKeywords = null)
     {
         Id = id; Name = name; Target = target; IsUtility = isUtility; IsCustom = isCustom; IsShellApplication = isShellApplication;
         NameLower = name.ToLowerInvariant();
         Initials = Launchpad.Core.Apps.AppNameMatcher.InitialsOf(NameLower);
+        if (settingKeywords != null) { IsSetting = true; SearchText = (NameLower + " " + settingKeywords).ToLowerInvariant(); }
     }
+
+    /// <summary>A Settings page (<c>ms-settings:</c> link) or Control Panel task: only shown in search results, never on the grid.</summary>
+    public bool IsSetting { get; }
+
+    /// <summary>Name plus the extra words a setting is searched by ("storage" also finds "disk space").</summary>
+    internal string? SearchText { get; }
 
     public string Id { get; }
     public string Name { get; }

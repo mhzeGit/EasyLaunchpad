@@ -94,6 +94,8 @@ public partial class App : Application
             foreach (string pending in _pendingAddPaths.ToArray()) AddToLaunchpad(pending);
             _pendingAddPaths.Clear();
             _ = RefreshAppsAsync(rebuildIcons: false);
+            _catalog.LoadSettingsAsync().ContinueWith(s => { if (s.IsCompletedSuccessfully) _window.SetSettingItems(s.Result); },
+                TaskScheduler.FromCurrentSynchronizationContext());
         }, TaskScheduler.FromCurrentSynchronizationContext());
 
         if (!background) Dispatcher.InvokeAsync(() => _window.ShowLaunchpad(), DispatcherPriority.ApplicationIdle);
@@ -188,7 +190,9 @@ public partial class App : Application
         {
             var settings = AppSettings.Load();
             var window = new MainWindow(settings);
-            window.SetApps(new AppCatalog().LoadCached());
+            var catalog = new AppCatalog();
+            window.SetApps(catalog.LoadCached());
+            window.SetSettingItems(await catalog.LoadSettingsAsync());
             window.RenderOpenGroup = args.Contains("--open-group");
             int.TryParse(Arg("--page"), out int page);
             await window.RenderToPngAsync(path, int.Parse(size[0]), int.Parse(size[1]),

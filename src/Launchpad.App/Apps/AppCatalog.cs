@@ -58,12 +58,18 @@ public sealed class AppCatalog
     /// Enumerates the shell's app list on a dedicated STA thread. Icons are generated only for apps that don't have one yet
     /// (or all of them when <paramref name="rebuildIcons"/> is set).
     /// </summary>
-    public Task<List<AppItem>> RefreshAsync(IReadOnlyCollection<AppItem> existing, bool rebuildIcons = false)
+    public Task<List<AppItem>> RefreshAsync(IReadOnlyCollection<AppItem> existing, bool rebuildIcons = false) =>
+        RunOnSta(() => Refresh(existing, rebuildIcons));
+
+    /// <summary>Settings pages and Control Panel tasks, for search only.</summary>
+    public Task<List<AppItem>> LoadSettingsAsync() => RunOnSta(LoadSettings);
+
+    private static Task<T> RunOnSta<T>(Func<T> work)
     {
-        var tcs = new TaskCompletionSource<List<AppItem>>();
+        var tcs = new TaskCompletionSource<T>();
         var thread = new Thread(() =>
         {
-            try { tcs.SetResult(Refresh(existing, rebuildIcons)); }
+            try { tcs.SetResult(work()); }
             catch (Exception ex) { tcs.SetException(ex); }
         }) { IsBackground = true, Name = "app-catalog" };
         thread.SetApartmentState(ApartmentState.STA);
@@ -105,6 +111,44 @@ public sealed class AppCatalog
         result.Sort((a, b) => string.Compare(a.Name, b.Name, StringComparison.CurrentCultureIgnoreCase));
         Save(result);
         return result;
+    }
+
+    // ------------------------------------------------------------------ settings
+
+    private const string SettingsAppId = "windows.immersivecontrolpanel_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel";
+    private const string ControlPanel = "shell:::{26EE0668-A00A-44D7-9371-BEB064C98683}";
+    private const string ControlPanelTasks = "shell:::{ED7BA470-8E54-465E-825C-99712043E01C}";   // "All Tasks": what Windows search lists from Control Panel
+
+    private List<AppItem> LoadSettings()
+    {
+        var settingsIcon = LoadIcon("settings-app") ?? BuildIcon("settings-app", SettingsAppId);
+        var panelIcon = LoadIcon("control-panel") ?? BuildIcon("control-panel", ControlPanel, custom: true);
+
+        var items = SettingsPages.All
+            .Select(p => new AppItem(IdFor(p.Uri), p.Name, p.Uri, settingKeywords: p.Keywords) { Icon = settingsIcon })
+            .ToList();
+        try
+        {
+            dynamic shell = Activator.CreateInstance(Type.GetTypeFromProgID("Shell.Application")!)!;
+            foreach (dynamic task in shell.NameSpace(ControlPanelTasks).Items())
+            {
+                string name = task.Name ?? "", path = task.Path ?? "";
+                if (name.Length == 0 || path.Length == 0) continue;
+                string applet = task.ExtendedProperty("System.ApplicationName") as string ?? "";   // "Power Options", "Ease of Access Center"...
+                items.Add(new AppItem(IdFor(path), name, path, settingKeywords: "control panel " + applet) { Icon = panelIcon });
+            }
+        }
+        catch (Exception) { /* no Control Panel tasks: the Settings pages still work */ }
+        return items;
+    }
+
+    /// <summary>Control Panel tasks have no path the shell can execute; they only run through their folder item.</summary>
+    private static bool InvokeControlPanelTask(string path)
+    {
+        dynamic shell = Activator.CreateInstance(Type.GetTypeFromProgID("Shell.Application")!)!;
+        foreach (dynamic task in shell.NameSpace(ControlPanelTasks).Items())
+            if (string.Equals((string)task.Path, path, StringComparison.OrdinalIgnoreCase)) { task.InvokeVerb(); return true; }
+        return false;
     }
 
     // ------------------------------------------------------------------ shell enumeration
@@ -211,6 +255,8 @@ public sealed class AppCatalog
     {
         try
         {
+            if (app.IsSetting && !app.Target.StartsWith("ms-settings:", StringComparison.OrdinalIgnoreCase)) return InvokeControlPanelTask(app.Target);
+            if (app.IsSetting) { Process.Start(new ProcessStartInfo(app.Target) { UseShellExecute = true }); return true; }
             Process.Start(new ProcessStartInfo(app.IsShellApplication || !app.IsCustom ? @"shell:AppsFolder\" + app.Target : app.Target) { UseShellExecute = true });
             return true;
         }

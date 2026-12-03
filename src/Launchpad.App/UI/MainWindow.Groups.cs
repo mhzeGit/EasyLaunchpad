@@ -83,8 +83,25 @@ public partial class MainWindow
                     scores[app.Id] = s;
         }
 
+        // Settings: by name first, then by their keywords. Ranked below an app that matches as well, and capped,
+        // so "ch" doesn't bury the grid under every "Change ..." task.
+        // ponytail: fixed cap of 12, page through more if people miss deeper matches
+        var hidden = new HashSet<string>(_settings.HiddenApps);
+        var settings = new List<AppItem>();
+        foreach (var setting in _settingItems)
+        {
+            if (hidden.Contains(setting.Id)) continue;
+            int s = AppNameMatcher.Score(setting.NameLower, setting.Initials, query, terms);
+            if (s == 0) s = AppNameMatcher.Score(setting.SearchText!, "", query, terms) / 2;
+            if (s < 200) continue;          // no loose-letter or mid-word matches: there are hundreds of settings
+            scores[setting.Id] = s - 150;
+            settings.Add(setting);
+        }
+        settings = settings.OrderByDescending(a => scores[a.Id]).ThenByDescending(a => _settings.Launches.GetValueOrDefault(a.Id)).Take(12).ToList();
+
         return _visibleApps
             .Where(app => scores.ContainsKey(app.Id))
+            .Concat(settings)
             .Select(app => new GridItem { Id = app.Id, Name = app.Name, App = app, Launches = _settings.Launches.GetValueOrDefault(app.Id) })
             .OrderByDescending(item => scores[item.Id])
             .ThenByDescending(item => item.Launches)

@@ -97,7 +97,7 @@ public partial class MainWindow
 
     private void StartReorder()
     {
-        if (_holdTile?.Tag is not GridItem item || !_cx.Tiles.ContainsKey(item.Id)) { _holdTile = null; return; }
+        if (_holdTile?.Tag is not GridItem item || !_cx.Tiles.ContainsKey(item.Id) || item.App?.IsSetting == true) { _holdTile = null; return; }
 
         Diag.Log($"reorder: start '{item.Name}' slot {_cx.Orig[item.Id]} pointer={_pointerHome}");
         _reordering = true;
