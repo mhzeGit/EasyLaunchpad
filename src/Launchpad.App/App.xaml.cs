@@ -16,6 +16,8 @@ public partial class App : Application
     private AppCatalog? _catalog;
     private MainWindow? _window;
     private WinKeyHook? _winKey;
+    private AppsWatcher? _appsWatcher;
+    private readonly SemaphoreSlim _refreshGate = new(1);
     private WinForms.NotifyIcon? _tray;
     private WinForms.ToolStripMenuItem? _startupItem;
     private List<AppItem> _apps = new();
@@ -93,6 +95,8 @@ public partial class App : Application
             if (addPath != null) AddToLaunchpad(addPath);
             foreach (string pending in _pendingAddPaths.ToArray()) AddToLaunchpad(pending);
             _pendingAddPaths.Clear();
+            _appsWatcher = new AppsWatcher();
+            _appsWatcher.Changed += () => _ = RefreshAppsAsync(rebuildIcons: false);
             _ = RefreshAppsAsync(rebuildIcons: false);
             _catalog.LoadSettingsAsync().ContinueWith(s => { if (s.IsCompletedSuccessfully) _window.SetSettingItems(s.Result); },
                 TaskScheduler.FromCurrentSynchronizationContext());
@@ -277,15 +281,17 @@ public partial class App : Application
 
     private async Task RefreshAppsAsync(bool rebuildIcons)
     {
+        await _refreshGate.WaitAsync();   // an install can arrive while a refresh is still running
         try
         {
-            var fresh = await _catalog!.RefreshAsync(_apps, rebuildIcons);
+            var fresh = await _catalog!.RefreshAsync(_apps.ToArray(), rebuildIcons);
             bool same = !rebuildIcons && fresh.Count == _apps.Count && fresh.Zip(_apps).All(p => p.First.Id == p.Second.Id && p.First.Name == p.Second.Name && p.First.IsUtility == p.Second.IsUtility);
             if (same) return;
             _apps = fresh;
             _window?.SetApps(fresh);
         }
         catch (Exception ex) { LogCrash(ex); }
+        finally { _refreshGate.Release(); }
     }
 
     // ================================================================== tray
@@ -341,6 +347,7 @@ public partial class App : Application
         {
             if (_tray != null) { _tray.Visible = false; _tray.Dispose(); }
             _winKey?.Dispose();
+            _appsWatcher?.Dispose();
             _hotkey?.Dispose();
             _settings.Save();
             _single?.Dispose();
