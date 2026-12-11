@@ -101,6 +101,13 @@ public sealed class AppCatalog
             result.Add(new AppItem(id, name, target, utility, isCustom: pinned, isShellApplication: shellApplication) { Icon = icon });
         }
 
+        // Just after sign-in the shell can list only a handful of apps. Never replace (or cache) a good list with that;
+        // throwing keeps the current one and leaves a line in errors.log.
+        // ponytail: really removing over half the apps needs "Refresh apps" (rebuildIcons), which skips this check.
+        int installed = existing.Count(a => !a.IsCustom);
+        if (!rebuildIcons && result.Count < installed / 2)
+            throw new InvalidOperationException($"Shell listed only {result.Count} of {installed} known apps; keeping the previous list.");
+
         foreach (var item in existing.Where(a => a.IsCustom))
         {
             if (result.Any(a => a.Id == item.Id)) continue;
